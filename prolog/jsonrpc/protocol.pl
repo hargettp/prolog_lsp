@@ -32,7 +32,6 @@ read_message(Message) :-
   catch(
     (
       read_header(Size),
-      read_blank_line,
       read_content(Size, Content),
       message_json(Message, Content)
       ),
@@ -56,53 +55,27 @@ write_message(Message) :-
   flush_output,
   ignore(call_write_message_hooks(Message)).
   
-read_blank_line(In) :-
-  read_line_to_codes(In,Codes),
-  Codes \== end_of_file,
-  phrase(blank_line,Codes,[]).
-
-try_read_from(In, Goal) :-
-  stream_property(In, position(Pos)), 
-  catch(
-    ( Goal -> true ; ( set_stream_position(In, Pos), fail ) ),
-    Any,
-    ( set_stream_position(In, Pos), throw(Any) )
-    ).
-
-try_read(Goal) :-
-  current_input(In),
-  try_read_from(In, Goal).
-
 read_header(Size) :-
   current_input(In),
   read_header(In, Size).
 
+% Forward-only: stdin is a pipe, so seeking back (set_stream_position/2)
+% fails with "Illegal seek" once a header line straddles a buffer refill.
+% Reads header lines in any order up to the blank separator line (or EOF).
 read_header(In, Size) :-
-  try_read_from(
-    In,
-    (
-      read_content_type,
-      read_content_length(Size)
-      )
-    ),
-  !.
+  read_header_lines(In, Sizes),
+  Sizes = [Size|_].
 
-read_header(In, Size) :-
-  try_read_from(
-    In,
-    (
-      read_content_length(Size),
-      read_content_type
-      )
-    ),
-  !.
-
-read_header(In, Size) :-
-  try_read_from(
-    In,
-    read_content_length(Size)
-    ),
-  !.
+read_header_lines(In, Sizes) :-
+  read_line_to_codes(In, Line),
+  (   ( Line == end_of_file ; phrase(blank_line, Line) )
+  ->  Sizes = []
+  ;   (   phrase(content_length(Size), Line)
+      ->  Sizes = [Size|Rest]
+      ;   Sizes = Rest                % Content-Type or unknown header
+      ),
+      read_header_lines(In, Rest)
+  ).
 
 read_content_type :-
   current_input(In),
@@ -118,10 +91,6 @@ read_content_length(Size) :-
 
 write_content_length(Size) :-
   format("Content-Length: ~w\r\n",[Size]).
-
-read_blank_line :-
-  current_input(In),
-  read_blank_line(In).
 
 write_blank_line :-
   format("\r\n").

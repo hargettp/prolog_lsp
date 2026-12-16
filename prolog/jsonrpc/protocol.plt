@@ -1,6 +1,7 @@
 :- begin_tests(protocol).
 :- use_module(protocol).
 :- use_module(library(http/json)).
+:- use_module(library(unix), [pipe/2]).
 
 with_input_from(String, Module:Goal) :-
   setup_and_call_cleanup(
@@ -79,8 +80,8 @@ with_input_from(String, Module:Goal) :-
       jsonrpc_protocol:read_message(_Msg)
       ).
 
-  % Demonstrate try_read_from flexibility: read_message succeeds
-  % regardless of header order or content-type presence
+  % read_message succeeds regardless of header order or
+  % content-type presence
 
   test(read_message_content_type_first) :-
     % Content-Type header before Content-Length (reverse order)
@@ -116,6 +117,28 @@ with_input_from(String, Module:Goal) :-
       Payload,
       jsonrpc_protocol:read_message(_Msg)
       ).
+
+  % stdin of the language server is a pipe: it cannot seek back past a
+  % buffer refill. Place the second header 5 bytes before the 4096-byte
+  % buffer boundary so its Content-Length line straddles the refill.
+  test(read_message_from_pipe_across_buffer_boundary) :-
+    % "Content-Length: 4067\r\n\r\n" is 24 bytes, {"pad":""} is 10
+    Pad is 4091 - 24 - 10,
+    length(Codes, Pad), maplist(=(0'a), Codes),
+    format(string(Body), "{\"pad\":\"~s\"}", [Codes]),
+    frame(Body, First),
+    assertion(string_length(First, 4091)),
+    frame("{\"method\":\"second\"}", Second),
+    setup_call_cleanup(
+      pipe(In, Out),
+      ( format(Out, "~s~s", [First, Second]),
+        close(Out),
+        read_message(In, _),
+        read_message(In, Msg)
+        ),
+      close(In)
+      ),
+    Msg.method == "second".
 
   test(write_read_message) :-
     Msg = _{jsonrpc: "2.0", foo: 1, bar: "baz"},
@@ -153,4 +176,8 @@ with_input_from(String, Module:Goal) :-
   %     ).
 
     
+frame(Body, Frame) :-
+  string_length(Body, Size),
+  format(string(Frame), "Content-Length: ~w\r\n\r\n~s", [Size, Body]).
+
 :- end_tests(protocol).
